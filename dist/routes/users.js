@@ -15,6 +15,8 @@ const newMemberSchema = zod_1.z.object({
     email: zod_1.z.string().trim().email('Enter a valid email address.').transform((email) => email.toLowerCase()),
     password: zod_1.z.string().min(8, 'The temporary password must be at least 8 characters.'),
     ministryTeam: zod_1.z.enum(['SINGERS', 'BAND']).default('SINGERS'),
+    // false = create the account only; an admin gives ministry access later.
+    grantAccess: zod_1.z.boolean().default(true),
 });
 router.get('/', auth_1.requireAdministrator, async (_request, response) => {
     const users = await prisma_1.prisma.user.findMany({
@@ -34,7 +36,7 @@ router.post('/', auth_1.requireAdministrator, async (request, response) => {
     const parsed = newMemberSchema.safeParse(request.body);
     if (!parsed.success)
         return response.status(400).json({ message: parsed.error.issues[0].message });
-    const { name, email, password, ministryTeam } = parsed.data;
+    const { name, email, password, ministryTeam, grantAccess } = parsed.data;
     try {
         (0, member_email_1.validateMemberEmailConfiguration)();
     }
@@ -61,7 +63,8 @@ router.post('/', auth_1.requireAdministrator, async (request, response) => {
             },
             select: { id: true, name: true, email: true, role: true, createdAt: true },
         });
-        await transaction.membership.create({ data: { userId: created.id, choirId: choir.id, ministryTeam } });
+        if (grantAccess)
+            await transaction.membership.create({ data: { userId: created.id, choirId: choir.id, ministryTeam } });
         return created;
     });
     try {
@@ -81,7 +84,7 @@ router.post('/', auth_1.requireAdministrator, async (request, response) => {
     return response.status(201).json({
         ...user,
         emailSent: true,
-        memberships: [{ choirId: 'elayone-main-choir', ministryTeam, availability: 'PENDING' }],
+        memberships: grantAccess ? [{ choirId: 'elayone-main-choir', ministryTeam, availability: 'PENDING' }] : [],
     });
 });
 router.patch('/:userId/role', auth_1.requireAdministrator, async (request, response) => {
@@ -108,6 +111,21 @@ router.patch('/:userId/role', auth_1.requireAdministrator, async (request, respo
     });
     return response.json(user);
 });
+router.delete('/:userId', auth_1.requireAdministrator, async (request, response) => {
+    const userId = String(request.params.userId);
+    if (userId === request.userId)
+        return response.status(400).json({ message: 'You cannot delete your own account.' });
+    const user = await prisma_1.prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, role: true } });
+    if (!user)
+        return response.status(404).json({ message: 'This account no longer exists.' });
+    if (user.role === 'ADMIN')
+        return response.status(403).json({ message: 'Administrator accounts cannot be deleted here. Set them as a member first.' });
+    // Memberships, event responses, invitations, attendance and assignments are
+    // removed by the database (ON DELETE CASCADE); announcements they wrote are
+    // kept with no author (ON DELETE SET NULL).
+    await prisma_1.prisma.user.delete({ where: { id: user.id } });
+    return response.status(204).send();
+});
 router.patch('/:userId/ministry-team', auth_1.requireAdministrator, async (request, response) => {
     const parsed = zod_1.z.object({
         choirId: zod_1.z.string().trim().min(1),
@@ -115,15 +133,22 @@ router.patch('/:userId/ministry-team', auth_1.requireAdministrator, async (reque
     }).safeParse(request.body);
     if (!parsed.success)
         return response.status(400).json({ message: 'Choose Singers or Band.' });
-    const membership = await prisma_1.prisma.membership.findUnique({
-        where: { userId_choirId: { userId: String(request.params.userId), choirId: parsed.data.choirId } },
-    });
-    if (!membership)
-        return response.status(404).json({ message: 'This person is not part of Elayone ministry.' });
-    const updated = await prisma_1.prisma.membership.update({
-        where: { id: membership.id },
-        data: { ministryTeam: parsed.data.ministryTeam },
-        select: { choirId: true, ministryTeam: true },
+    const userId = String(request.params.userId);
+    const [user, choir] = await Promise.all([
+        prisma_1.prisma.user.findUnique({ where: { id: userId }, select: { id: true } }),
+        prisma_1.prisma.choir.findUnique({ where: { id: parsed.data.choirId }, select: { id: true } }),
+    ]);
+    if (!user)
+        return response.status(404).json({ message: 'This account no longer exists.' });
+    if (!choir)
+        return response.status(404).json({ message: 'This ministry could not be found.' });
+    // Choosing a team also (re)links someone who is not part of the ministry,
+    // e.g. after being removed, so they can see events and updates again.
+    const updated = await prisma_1.prisma.membership.upsert({
+        where: { userId_choirId: { userId, choirId: choir.id } },
+        update: { ministryTeam: parsed.data.ministryTeam },
+        create: { userId, choirId: choir.id, ministryTeam: parsed.data.ministryTeam },
+        select: { choirId: true, ministryTeam: true, availability: true },
     });
     return response.json(updated);
 });
