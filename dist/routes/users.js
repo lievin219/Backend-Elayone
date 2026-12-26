@@ -108,6 +108,21 @@ router.patch('/:userId/role', auth_1.requireAdministrator, async (request, respo
     });
     return response.json(user);
 });
+router.delete('/:userId', auth_1.requireAdministrator, async (request, response) => {
+    const userId = String(request.params.userId);
+    if (userId === request.userId)
+        return response.status(400).json({ message: 'You cannot delete your own account.' });
+    const user = await prisma_1.prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, role: true } });
+    if (!user)
+        return response.status(404).json({ message: 'This account no longer exists.' });
+    if (user.role === 'ADMIN')
+        return response.status(403).json({ message: 'Administrator accounts cannot be deleted here. Set them as a member first.' });
+    // Memberships, event responses, invitations, attendance and assignments are
+    // removed by the database (ON DELETE CASCADE); announcements they wrote are
+    // kept with no author (ON DELETE SET NULL).
+    await prisma_1.prisma.user.delete({ where: { id: user.id } });
+    return response.status(204).send();
+});
 router.patch('/:userId/ministry-team', auth_1.requireAdministrator, async (request, response) => {
     const parsed = zod_1.z.object({
         choirId: zod_1.z.string().trim().min(1),
