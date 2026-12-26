@@ -12,6 +12,8 @@ const newMemberSchema = z.object({
   email: z.string().trim().email('Enter a valid email address.').transform((email) => email.toLowerCase()),
   password: z.string().min(8, 'The temporary password must be at least 8 characters.'),
   ministryTeam: z.enum(['SINGERS', 'BAND']).default('SINGERS'),
+  // false = create the account only; an admin gives ministry access later.
+  grantAccess: z.boolean().default(true),
 });
 
 router.get('/', requireAdministrator, async (_request, response) => {
@@ -32,7 +34,7 @@ router.get('/', requireAdministrator, async (_request, response) => {
 router.post('/', requireAdministrator, async (request: AuthRequest, response) => {
   const parsed = newMemberSchema.safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ message: parsed.error.issues[0].message });
-  const { name, email, password, ministryTeam } = parsed.data;
+  const { name, email, password, ministryTeam, grantAccess } = parsed.data;
   try {
     validateMemberEmailConfiguration();
   } catch (error) {
@@ -58,7 +60,7 @@ router.post('/', requireAdministrator, async (request: AuthRequest, response) =>
       },
       select: { id: true, name: true, email: true, role: true, createdAt: true },
     });
-    await transaction.membership.create({ data: { userId: created.id, choirId: choir.id, ministryTeam } });
+    if (grantAccess) await transaction.membership.create({ data: { userId: created.id, choirId: choir.id, ministryTeam } });
     return created;
   });
 
@@ -78,7 +80,7 @@ router.post('/', requireAdministrator, async (request: AuthRequest, response) =>
   return response.status(201).json({
     ...user,
     emailSent: true,
-    memberships: [{ choirId: 'elayone-main-choir', ministryTeam, availability: 'PENDING' }],
+    memberships: grantAccess ? [{ choirId: 'elayone-main-choir', ministryTeam, availability: 'PENDING' }] : [],
   });
 });
 

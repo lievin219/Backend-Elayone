@@ -15,6 +15,8 @@ const newMemberSchema = zod_1.z.object({
     email: zod_1.z.string().trim().email('Enter a valid email address.').transform((email) => email.toLowerCase()),
     password: zod_1.z.string().min(8, 'The temporary password must be at least 8 characters.'),
     ministryTeam: zod_1.z.enum(['SINGERS', 'BAND']).default('SINGERS'),
+    // false = create the account only; an admin gives ministry access later.
+    grantAccess: zod_1.z.boolean().default(true),
 });
 router.get('/', auth_1.requireAdministrator, async (_request, response) => {
     const users = await prisma_1.prisma.user.findMany({
@@ -34,7 +36,7 @@ router.post('/', auth_1.requireAdministrator, async (request, response) => {
     const parsed = newMemberSchema.safeParse(request.body);
     if (!parsed.success)
         return response.status(400).json({ message: parsed.error.issues[0].message });
-    const { name, email, password, ministryTeam } = parsed.data;
+    const { name, email, password, ministryTeam, grantAccess } = parsed.data;
     try {
         (0, member_email_1.validateMemberEmailConfiguration)();
     }
@@ -61,7 +63,8 @@ router.post('/', auth_1.requireAdministrator, async (request, response) => {
             },
             select: { id: true, name: true, email: true, role: true, createdAt: true },
         });
-        await transaction.membership.create({ data: { userId: created.id, choirId: choir.id, ministryTeam } });
+        if (grantAccess)
+            await transaction.membership.create({ data: { userId: created.id, choirId: choir.id, ministryTeam } });
         return created;
     });
     try {
@@ -81,7 +84,7 @@ router.post('/', auth_1.requireAdministrator, async (request, response) => {
     return response.status(201).json({
         ...user,
         emailSent: true,
-        memberships: [{ choirId: 'elayone-main-choir', ministryTeam, availability: 'PENDING' }],
+        memberships: grantAccess ? [{ choirId: 'elayone-main-choir', ministryTeam, availability: 'PENDING' }] : [],
     });
 });
 router.patch('/:userId/role', auth_1.requireAdministrator, async (request, response) => {
