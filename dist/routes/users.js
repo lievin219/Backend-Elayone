@@ -115,15 +115,22 @@ router.patch('/:userId/ministry-team', auth_1.requireAdministrator, async (reque
     }).safeParse(request.body);
     if (!parsed.success)
         return response.status(400).json({ message: 'Choose Singers or Band.' });
-    const membership = await prisma_1.prisma.membership.findUnique({
-        where: { userId_choirId: { userId: String(request.params.userId), choirId: parsed.data.choirId } },
-    });
-    if (!membership)
-        return response.status(404).json({ message: 'This person is not part of Elayone ministry.' });
-    const updated = await prisma_1.prisma.membership.update({
-        where: { id: membership.id },
-        data: { ministryTeam: parsed.data.ministryTeam },
-        select: { choirId: true, ministryTeam: true },
+    const userId = String(request.params.userId);
+    const [user, choir] = await Promise.all([
+        prisma_1.prisma.user.findUnique({ where: { id: userId }, select: { id: true } }),
+        prisma_1.prisma.choir.findUnique({ where: { id: parsed.data.choirId }, select: { id: true } }),
+    ]);
+    if (!user)
+        return response.status(404).json({ message: 'This account no longer exists.' });
+    if (!choir)
+        return response.status(404).json({ message: 'This ministry could not be found.' });
+    // Choosing a team also (re)links someone who is not part of the ministry,
+    // e.g. after being removed, so they can see events and updates again.
+    const updated = await prisma_1.prisma.membership.upsert({
+        where: { userId_choirId: { userId, choirId: choir.id } },
+        update: { ministryTeam: parsed.data.ministryTeam },
+        create: { userId, choirId: choir.id, ministryTeam: parsed.data.ministryTeam },
+        select: { choirId: true, ministryTeam: true, availability: true },
     });
     return response.json(updated);
 });
